@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drone ATC Station</title>
+    <style>
+        :root { --primary: #2563eb; --bg: #f1f5f9; --cell: #ffffff; --drone-color: #1e293b; --danger: #ef4444; --success: #10b981; --warning: #f59e0b; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); display: flex; flex-direction: column; align-items: center; padding: 20px; margin: 0; }
+        .layout { display: flex; gap: 30px; align-items: flex-start; margin-top: 20px; max-width: 1200px; }
+        
+        /* Grid System */
+        .grid-wrapper { display: grid; grid-template-columns: 40px repeat(5, 80px); grid-template-rows: repeat(5, 80px) 40px; gap: 4px; background: #cbd5e1; padding: 10px; border-radius: 8px; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1); }
+        .cell { width: 80px; height: 80px; background: var(--cell); display: flex; align-items: center; justify-content: center; position: relative; font-size: 11px; color: #94a3b8; border-radius: 2px; transition: background 0.3s ease; }
+        .label { display: flex; align-items: center; justify-content: center; font-weight: bold; color: #475569; }
+        
+        #drone { width: 50px; height: 50px; background: var(--drone-color); border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 24px; position: absolute; z-index: 20; transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+
+        /* Panels */
+        .sidebar { width: 320px; display: flex; flex-direction: column; gap: 15px; }
+        .panel { background: white; border-radius: 8px; padding: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e2e8f0; }
+        
+        #queue-list { list-style: none; padding: 0; margin: 10px 0; font-family: monospace; font-size: 13px; max-height: 200px; overflow-y: auto; }
+        #queue-list li { padding: 8px; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; align-items: center; }
+        
+        .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }
+        .online { background: var(--success); box-shadow: 0 0 8px var(--success); }
+
+        /* Controls */
+        button { padding: 10px 15px; border-radius: 6px; border: none; cursor: pointer; font-weight: bold; transition: opacity 0.2s; }
+        .btn-add { background: var(--primary); color: white; }
+        .btn-send { background: var(--success); color: white; width: 100%; padding: 15px; font-size: 16px; margin-top: 10px; }
+        button:disabled { background: #94a3b8 !important; cursor: not-allowed; opacity: 0.7; }
+        select, input { padding: 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: white; }
+        .badge { padding: 2px 6px; border-radius: 4px; font-size: 10px; background: #f1f5f9; border: 1px solid #e2e8f0; font-weight: bold; color: var(--primary); }
+    </style>
+</head>
+<body>
+
+    <h2>Drone ATC Station <span id="conn-status" class="status-dot"></span></h2>
+
+    <div class="layout">
+        <div id="grid-container" class="grid-wrapper"></div>
+
+        <div class="sidebar">
+            <div class="panel">
+                <strong>📡 TELEMETRY</strong>
+                <div style="margin-top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 13px;">
+                    <span>STATE:</span> <b id="tel-state">OFFLINE</b>
+                    <span>ALTITUDE:</span> <b id="tel-z">0.00m</b>
+                    <span>POSITION:</span> <b id="tel-pos">A1</b>
+                    <span>TARGET:</span> <b id="tel-target">A1</b>
+                    <span>COMMAND:</span> <b id="tel-cmd">NONE</b>
+                </div>
+            </div>
+
+
+
+            <div class="panel">
+                <strong>📋 MISSION QUEUE</strong>
+                <ul id="queue-list"><li>No commands...</li></ul>
+                <button class="btn-send" id="send-btn" onclick="sendToPi()">🚀 SYNC & EXECUTE</button>
+            </div>
+        </div>
+    </div>
+            <div class="panel">
+                <strong>📹 LIVE FEED</strong>
+                <img src="/video_feed" style="width: 100%; border-radius: 4px; margin-top: 10px;">
+            </div>
+    <div class="panel" style="margin-top: 20px; display: flex; gap: 12px; align-items: center; width: 840px; justify-content: center;">
+        <select id="action-input" onchange="toggleCoordInputs()">
+            <option value="takeoff">TAKEOFF</option>
+            <option value="goto">GO TO</option>
+            <option value="land">LAND</option>
+        </select>
+        
+        <div id="coord-inputs" style="display: none; gap: 5px;">
+            <select id="col-input">
+                <option value="0">A</option><option value="1">B</option>
+                <option value="2">C</option><option value="3">D</option>
+                <option value="4">E</option>
+            </select>
+            <select id="row-input">
+                <option value="1">1</option><option value="2">2</option>
+                <option value="3">3</option><option value="4">4</option>
+                <option value="5">5</option>
+            </select>
+        </div>
+
+        <button class="btn-add" onclick="addToQueue()">+ Add to Mission</button>
+        <button onclick="clearQueue()" style="background:var(--danger); color:white;">Clear</button>
+    </div>
+
+    <script>
+        const API_URL = window.location.origin; 
+        const COLS = ['A','B','C','D','E'];
+        let commandQueue = [];
+        let lastKnownId = 0;
+        let isMissionActive = false; // Internal flag to prevent double-sends
+
+        const idToCoord = (id) => `${COLS[id % 5]}${Math.floor(id / 5) + 1}`;
+
+        function toggleCoordInputs() {
+            const action = document.getElementById('action-input').value;
+            document.getElementById('coord-inputs').style.display = (action === 'goto') ? 'flex' : 'none';
+        }
+
+        function addToQueue() {
+            const type = document.getElementById('action-input').value;
+            let finalId = (type === 'goto') ? 
+                (parseInt(document.getElementById('row-input').value) - 1) * 5 + parseInt(document.getElementById('col-input').value) :
+                (commandQueue.length > 0 ? commandQueue[commandQueue.length - 1].id : lastKnownId);
+
+            commandQueue.push({ type, id: finalId });
+            renderQueueUI();
+        }
+
+        function renderQueueUI() {
+            const list = document.getElementById('queue-list');
+            list.innerHTML = commandQueue.length === 0 ? '<li>No commands...</li>' : 
+                commandQueue.map((c, i) => `<li><span><b>${i+1}.</b> ${c.type.toUpperCase()}</span><span class="badge">${idToCoord(c.id)}</span></li>`).join('');
+        }
+
+        function clearQueue() { commandQueue = []; renderQueueUI(); }
+
+        async function sendToPi() {
+            if (commandQueue.length === 0) return;
+            
+            // Lock the UI immediately after clicking
+            isMissionActive = true; 
+
+            const lastId = commandQueue[commandQueue.length - 1].id;
+            const payload = [...commandQueue, { type: "completed", id: lastId }];
+
+            try {
+                const res = await fetch(`${API_URL}/execute`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) clearQueue();
+            } catch (e) { 
+                alert("Sync Failed."); 
+                isMissionActive = false; // Unlock if request totally fails
+            }
+        }
+
+        async function pollStatus() {
+            try {
+                const res = await fetch(`${API_URL}/status`);
+                const data = await res.json();
+                
+                // 1. Update Telemetry Display
+                lastKnownId = data.current_target_id;
+                document.getElementById('tel-state').innerText = data.state_name;
+                document.getElementById('tel-z').innerText = data.z.toFixed(2) + "m";
+                document.getElementById('tel-pos').innerText = idToCoord(data.current_target_id);
+                document.getElementById('tel-target').innerText = idToCoord(data.target_id);
+                document.getElementById('tel-cmd').innerText = data.current_cmd || "NONE";
+                document.getElementById('conn-status').classList.add('online');
+
+                // 2. UI UNLOCK LOGIC (Using the Boolean from Python)
+                // If the backend says is_completed is true OR if the drone is IDLE, we unlock.
+                if (data.is_completed || data.state_name === "IDLE") {
+                    isMissionActive = false;
+                }
+
+                // 3. Update Send Button State
+                const sendBtn = document.getElementById('send-btn');
+                if (isMissionActive) {
+                    sendBtn.disabled = true;
+                    sendBtn.innerText = `🛰️ MISSION ACTIVE...`;
+                    sendBtn.style.background = "var(--warning)";
+                } else {
+                    sendBtn.disabled = false;
+                    sendBtn.innerText = "🚀 SYNC & EXECUTE";
+                    sendBtn.style.background = "var(--success)";
+                }
+
+                updateGridVisuals(data);
+
+            } catch (e) {
+                document.getElementById('conn-status').classList.remove('online');
+                document.getElementById('tel-state').innerText = "OFFLINE";
+            }
+        }
+
+        function updateGridVisuals(data) {
+            const targetCellId = `cell-${idToCoord(data.current_target_id)}`;
+            const cell = document.getElementById(targetCellId);
+            document.querySelectorAll('.cell').forEach(c => c.style.background = "var(--cell)");
+
+            if (cell) {
+                let d = document.getElementById('drone') || document.createElement('div');
+                if (!d.id) { d.id = 'drone'; d.innerHTML = '🚁'; document.body.appendChild(d); }
+                cell.appendChild(d);
+                
+                if (data.z > 0.3) {
+                    cell.style.background = "#dcfce7"; 
+                    d.style.transform = "translateY(-10px) scale(1.2)";
+                    d.style.filter = "drop-shadow(0 15px 8px rgba(0,0,0,0.2))";
+                } else {
+                    cell.style.background = "#fee2e2"; 
+                    d.style.transform = "translateY(0) scale(1)";
+                    d.style.filter = "none";
+                }
+            }
+        }
+
+        // Generate Grid
+        const grid = document.getElementById('grid-container');
+        for(let r=5; r>=1; r--) {
+            grid.innerHTML += `<div class="label">${r}</div>`;
+            COLS.forEach(c => grid.innerHTML += `<div class="cell" id="cell-${c}${r}">${c}${r}</div>`);
+        }
+        grid.innerHTML += '<div></div>' + COLS.map(c => `<div class="label">${c}</div>`).join('');
+
+        setInterval(pollStatus, 500);
+        toggleCoordInputs();
+    </script>
+</body>
+</html>
