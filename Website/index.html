@@ -26,6 +26,11 @@
         .status-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; background: #94a3b8; }
         .online { background: var(--success); box-shadow: 0 0 8px var(--success); }
 
+        /* Telemetry */
+        .tel-grid { margin-top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 13px; }
+        .tel-sep { grid-column: 1 / -1; border-top: 1px solid #e2e8f0; margin: 4px 0; }
+        .tel-grid b { font-variant-numeric: tabular-nums; }
+
         /* Controls */
         button { padding: 10px 15px; border-radius: 6px; border: none; cursor: pointer; font-weight: bold; transition: opacity 0.2s; }
         .btn-add { background: var(--primary); color: white; }
@@ -45,12 +50,23 @@
         <div class="sidebar">
             <div class="panel">
                 <strong>📡 TELEMETRY</strong>
-                <div style="margin-top: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: 13px;">
+                <div class="tel-grid">
                     <span>STATE:</span> <b id="tel-state">OFFLINE</b>
-                    <span>ALTITUDE:</span> <b id="tel-z">0.00m</b>
+                    <span>FAILSAFE:</span> <b id="tel-fs">OK</b>
+                    <span>ALTITUDE:</span> <b id="tel-z">—</b>
                     <span>POSITION:</span> <b id="tel-pos">A1</b>
                     <span>TARGET:</span> <b id="tel-target">A1</b>
                     <span>COMMAND:</span> <b id="tel-cmd">NONE</b>
+                    <span>BOARD:</span> <b id="tel-board">—</b>
+
+                    <div class="tel-sep"></div>
+                    <span>X ERROR:</span> <b id="tel-x">—</b>
+                    <span>Y ERROR:</span> <b id="tel-y">—</b>
+
+                    <div class="tel-sep"></div>
+                    <span>ROLL:</span> <b id="tel-roll">—</b>
+                    <span>PITCH:</span> <b id="tel-pitch">—</b>
+                    <span>YAW:</span> <b id="tel-yaw">—</b>
                 </div>
             </div>
 
@@ -98,7 +114,11 @@
         let lastKnownId = 0;
         let isMissionActive = false; // Internal flag to prevent double-sends
 
-        const idToCoord = (id) => `${COLS[id % 5]}${Math.floor(id / 5) + 1}`;
+        const idToCoord = (id) => (Number.isInteger(id) ? `${COLS[id % 5]}${Math.floor(id / 5) + 1}` : "—");
+
+        // Null-safe number formatting: the backend sends null for NaN/inf values.
+        const fmt = (v, digits, unit = "") =>
+            (typeof v === "number" && isFinite(v)) ? v.toFixed(digits) + unit : "—";
 
         function toggleCoordInputs() {
             const action = document.getElementById('action-input').value;
@@ -145,6 +165,16 @@
             }
         }
 
+        function renderFailsafe(data) {
+            const el = document.getElementById('tel-fs');
+            const stage = data.failsafe || "OK";
+            const reasons = Array.isArray(data.fault_reasons) ? data.fault_reasons : [];
+            el.innerText = reasons.length ? `${stage} (${reasons.join(", ")})` : stage;
+            el.style.color = stage === "OK" ? (reasons.length ? "var(--warning)" : "var(--success)")
+                           : stage === "HOLD" ? "var(--warning)"
+                           : "var(--danger)";
+        }
+
         async function pollStatus() {
             try {
                 const res = await fetch(`${API_URL}/status`);
@@ -153,10 +183,17 @@
                 // 1. Update Telemetry Display
                 lastKnownId = data.current_target_id;
                 document.getElementById('tel-state').innerText = data.state_name;
-                document.getElementById('tel-z').innerText = data.z.toFixed(2) + "m";
+                document.getElementById('tel-z').innerText = fmt(data.z, 2, " m");
                 document.getElementById('tel-pos').innerText = idToCoord(data.current_target_id);
-                document.getElementById('tel-target').innerText = idToCoord(data.target_id);
+                document.getElementById('tel-target').innerText = idToCoord(data.current_target_id);
                 document.getElementById('tel-cmd').innerText = data.current_cmd || "NONE";
+                document.getElementById('tel-board').innerText = data.board_visible ? "VISIBLE" : "LOST";
+                document.getElementById('tel-x').innerText = fmt(data.x_err, 3, " m");
+                document.getElementById('tel-y').innerText = fmt(data.y_err, 3, " m");
+                document.getElementById('tel-roll').innerText = fmt(data.roll_deg, 1, "°");
+                document.getElementById('tel-pitch').innerText = fmt(data.pitch_deg, 1, "°");
+                document.getElementById('tel-yaw').innerText = fmt(data.yaw_deg, 1, "°");
+                renderFailsafe(data);
                 document.getElementById('conn-status').classList.add('online');
 
                 // 2. UI UNLOCK LOGIC (Using the Boolean from Python)
@@ -195,7 +232,7 @@
                 if (!d.id) { d.id = 'drone'; d.innerHTML = '🚁'; document.body.appendChild(d); }
                 cell.appendChild(d);
                 
-                if (data.z > 0.3) {
+                if ((data.z ?? 0) > 0.3) {
                     cell.style.background = "#dcfce7"; 
                     d.style.transform = "translateY(-10px) scale(1.2)";
                     d.style.filter = "drop-shadow(0 15px 8px rgba(0,0,0,0.2))";

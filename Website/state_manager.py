@@ -18,7 +18,7 @@ class MissionManager:
         self.mission_finished = True
 
         # Thresholds
-        self.Z_TAKEOFF_THRESHOLD = 1.0
+        self.Z_TAKEOFF_THRESHOLD = 0.8
         self.Z_COMMIT_THRESHOLD = 0.40
         self.Z_TOUCHDOWN_THRESHOLD = 0.04 
         self.XY_ERROR_THRESHOLD = 0.02
