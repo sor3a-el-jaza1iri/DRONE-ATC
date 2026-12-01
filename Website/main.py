@@ -6,7 +6,7 @@ The same loop publishes telemetry (/status) and an MJPEG stream (/video_feed).
 
 Failsafe layers:
   1. Failsafe (failsafe.py), evaluated every loop iteration:
-       OK -> HOLD (level + hover throttle) -> LAND (blind descent) -> CUT (disarm, latched)
+        OK -> HOLD (level + hover throttle) -> LAND (blind descent) -> CUT (disarm, latched)
   2. watchdog thread: drives the same Failsafe if the drone loop itself hangs
   3. Betaflight's own failsafe (configure in the CLI) if this whole process dies
 """
@@ -32,29 +32,36 @@ from flight_link import MSPLink
 from rc_mapper import RCMapper
 from state_manager import MissionManager
 from vision import DroneVision
+from manual_control import ManualControlServer
+from proximity import ProximitySensor
+
+# --- LOGGING --- 
+import csv
+log_f = open("flight_log.csv", "w", newline="")
+log_w = csv.writer(log_f)
+log_w.writerow(["t", "state", "z", "alt_sp", "x", "y", "roll", "pitch", "throttle"])
+
+# --- ALTITUDE SOURCE ---
+# True  = Z comes ONLY from the ToF sensor; the camera Z is ignored (x/y still come from vision).
+# False = Z comes from the camera when the board is visible, ToF as fallback.
+USE_TOF_Z_ONLY = True
 
 # --- CONFIGURATION ---
 STATE_NAMES = ["IDLE", "TAKEOFF", "HOVER", "NAVIGATE", "LAND", "DESCEND", "SEARCH"]
 if "FC_PORT" not in os.environ:
     print("⚠️ --- WARNING: FC_PORT not set! Defaulting to COM5. ---")
-FC_PORT = os.getenv("FC_PORT", "COM5")
+FC_PORT = os.getenv("FC_PORT", "/dev/ttyACM0")
 FC_BAUD = int(os.getenv("FC_BAUD", "115200"))
-CAM_INDEX = int(os.getenv("CAM_INDEX", "1"))
+CAM_INDEX = int(os.getenv("CAM_INDEX", "0"))
 CAM_WIDTH = int(os.getenv("CAM_WIDTH", "640"))    # must match calibration.npz
 CAM_HEIGHT = int(os.getenv("CAM_HEIGHT", "480"))
 JPEG_QUALITY = 70
-SHOW_WINDOW = os.getenv("SHOW_WINDOW") == "1"     # local debug window (needs a display)
+SHOW_WINDOW = os.getenv("SHOW_WINDOW") == "1"    # local debug window (needs a display)
 
 # --- FAILSAFE THRESHOLDS ---
 STALL_S = 0.25          # a loop iteration slower than this counts as a fault
 CAM_FAULT_S = 0.3       # no good camera frame for this long = fault
 VISION_FAULT_S = 0.5    # board not seen for this long (while flying) = fault
-
-
-def read_prox():
-    """Height in meters from your proximity sensor, or None if unavailable.
-    MissionManager falls back to the camera Z when this returns None."""
-    return None
 
 
 # --- INITIALIZE OBJECTS ---
@@ -64,6 +71,62 @@ mapper = RCMapper()
 vision = DroneVision()
 fs = Failsafe(hover_throttle=mapper.hover_throttle,
               min_throttle=mapper.min_flight_throttle)
+proximity = ProximitySensor(max_distance=2.0, mount_offset=0.02)  # 👈 Added ToF sensor
+
+def get_proximity_z() -> Optional[float]:
+    """Reads distance from the VL53L0X Time-of-Flight sensor in meters."""
+    try:
+        return proximity.get()
+    except Exception:
+        return None
+
+
+
+def manual_rc_sender(ch):
+    """ch = [roll, pitch, throttle, yaw, aux1(arm), aux2(angle), aux3, aux4]  (1000..2000)"""
+    arm = ch[4] > 1700
+    thr = ch[2]
+    # Same rule as the autopilot (rc_mapper): once the FC CONFIRMS it is armed, never
+    # command less than min_flight_throttle, so no motor stops/desyncs at stick-down.
+    # Before confirmation throttle stays at 1000, which Betaflight needs in order to arm.
+    if arm and link.get_telemetry()["armed"]:
+        thr = max(thr, mapper.min_flight_throttle)
+    link.set_rc(roll=ch[0], pitch=ch[1], throttle=thr, yaw=ch[3],
+                arm=arm, angle=ch[5] > 1700)
+
+
+# CSV flight recordings (from pc_sender.py --record) that the Replay button can fly.
+# Relative paths resolve from the folder you start the server in, like index.html.
+TRACKS_DIR = os.getenv("TRACKS_DIR", "tracks")
+
+def kill_all(reason: str = "operator"):
+    """HARD KILL (UI button, Esc, or the pad's Back button). The link is cut FIRST and
+    without taking any lock, so nothing the other threads are doing can delay it."""
+    link.kill(reason)                          # latched disarm, pushed to the FC 3x right now
+    try:
+        manual.stop_replay(f"KILL ({reason})")  # a running CSV replay must not outlive the kill
+    except Exception:
+        traceback.print_exc()
+    # Forget the mission so nothing arms by itself after the kill is reset. The drone loop
+    # may hold data_lock, so wait at most 0.5 s: the link is already dead either way.
+    got = data_lock.acquire(timeout=0.5)
+    try:
+        mission.commands.clear()
+        mission.current_command = None
+        mission.current_state = MissionManager.STATE_IDLE
+        mission.mission_finished = True
+        mapper._reset_controllers()
+    finally:
+        if got:
+            data_lock.release()
+    print(f"[API] *** KILL ({reason}) ***")
+
+
+manual = ManualControlServer(rc_sender=manual_rc_sender,
+                             port=int(os.getenv("MANUAL_WS_PORT", "8765")),
+                             tracks_dir=TRACKS_DIR,
+                             on_kill=kill_all)     # pad Back button -> same hard kill
+
 
 # --- BOARD IMAGE (CALIBRATION / PRINTING ONLY) ---
 if not os.path.exists("my_drone_board.png"):
@@ -83,8 +146,7 @@ shared_telemetry = {
     "fc_link": False,
     "vbat": 0.0,
     "roll_deg": 0.0,
-    "pitch_deg": 0.0
-    ,
+    "pitch_deg": 0.0,
     "yaw_deg": None,   # None until MSPLink reports a heading
     "rc": {"roll": 1500, "pitch": 1500, "throttle": 1000},
     "failsafe": "OK",
@@ -96,7 +158,7 @@ stop_event = threading.Event()
 # --- STATE SHARED BETWEEN THE DRONE LOOP AND THE WATCHDOG ---
 heartbeat = time.monotonic()   # refreshed every drone-loop iteration
 last_arm = False               # was the last rc we sent armed? (= "flying")
-last_z = 0.0                   # last altitude measured while the board was visible
+last_z = 0.0                   # last valid altitude (ToF only if USE_TOF_Z_ONLY, else camera/ToF)
 
 # --- STREAMING VIDEO FEED ---
 # The drone loop encodes each frame once; every viewer just receives the bytes.
@@ -118,7 +180,6 @@ def generate_frames():
 
 def open_cam():
     cap = cv2.VideoCapture(CAM_INDEX)
-    cap = cv2.VideoCapture(1, cv2.CAP_MSMF) # Use cv2.CAP_V4L2 if on Linux/Raspberry Pi
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M','J','P','G'))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_HEIGHT)
@@ -132,7 +193,7 @@ def drone_loop():
     S = MissionManager
 
     cap = open_cam()
-    target = None    # corner ID of the latest goto; None = board center
+    target = None   # corner ID of the latest goto; None = board center
     state = S.STATE_IDLE
     state_name = "IDLE"
     t_frame_ok = t_found = t_prev = t_reopen = time.monotonic()
@@ -171,14 +232,23 @@ def drone_loop():
                 if found:
                     t_found = time.monotonic()
 
-                prox_z = read_prox()
+                prox_z = get_proximity_z()
 
                 # 2. MISSION LOGIC + RC MAPPING (thread-safe with the API)
                 with data_lock:
-                    # get_location() returns z = 0.0 when the board is lost; feeding
-                    # that on would look like touchdown. Hold the last valid altitude.
-                    if found:
+                    # ALTITUDE SOURCE
+                    #  - USE_TOF_Z_ONLY: only the ToF drives Z (camera Z ignored). If the
+                    #    ToF returns None, last_z simply keeps its previous value.
+                    #  - otherwise: camera Z when the board is visible, ToF as fallback.
+                    # get_location() returns z = 0.0 when the board is lost; feeding that on
+                    # would look like touchdown, so we always hold the last valid altitude.
+                    if USE_TOF_Z_ONLY:
+                        if prox_z is not None:
+                            last_z = prox_z
+                    elif found:
                         last_z = cam_z
+                    elif prox_z is not None:
+                        last_z = prox_z
 
                     state, tx, ty, tz = mission.update(cam_x, cam_y, last_z, prox_z, found)
                     cmd_type = mission.get_current_command_type()
@@ -186,13 +256,25 @@ def drone_loop():
                     if cmd and "id" in cmd:
                         target = cmd["id"]
 
-                    rc = mapper.compute(state, tx, ty, tz, cmd_type)
-
                     fc = link.get_telemetry()
+                    rc = mapper.compute(state, tx, ty, tz, cmd_type, fc_armed=fc["armed"])
+                    log_w.writerow([f"{now:.3f}", state_name, f"{tz:.3f}", f"{mapper.alt_sp:.3f}",
+                                    f"{tx:.3f}", f"{ty:.3f}", int(rc["roll"]), int(rc["pitch"]), int(rc["throttle"])])
+                    log_f.flush()
+                    if mapper.arm_failed:   # arming never confirmed: drop the mission
+                        mission.commands.clear()
+                        mission.current_command = None
+                        mission.current_state = S.STATE_IDLE
+                        mission.mission_finished = True
+                    
                     state_name = STATE_NAMES[state] if state < len(STATE_NAMES) else "UNKNOWN"
+                    if USE_TOF_Z_ONLY:
+                        z_display = last_z
+                    else:
+                        z_display = cam_z if found else (prox_z if prox_z is not None else last_z)
                     shared_telemetry.update(
                         state_name=state_name,
-                        z=cam_z if found else (prox_z if prox_z is not None else last_z),
+                        z=z_display,
                         current_target_id=mission.target_id,
                         is_completed=mission.mission_finished,
                         current_cmd=cmd_type,
@@ -258,8 +340,9 @@ def drone_loop():
                 shared_telemetry["failsafe"] = Failsafe.NAMES[fs.stage]
                 shared_telemetry["fault_reasons"] = list(fs.reasons)
 
-            # 3. ACT: send sticks to Betaflight over MSP
-            link.set_rc(**rc)
+            # 3. ACT: send sticks to Betaflight over MSP (not while the pad has control)
+            if not manual.running:
+                link.set_rc(**rc)
 
             # 4. VIDEO: annotate, encode once, publish
             if ret and frame is not None:
@@ -300,7 +383,7 @@ def watchdog():
         time.sleep(0.05)
         if time.monotonic() - heartbeat > STALL_S:
             ov = fs.update({"loop_hung"}, last_arm, last_z)
-            if ov is not None:
+            if ov is not None and not manual.running:
                 link.set_rc(**ov)
 
 
@@ -314,6 +397,7 @@ async def lifespan(_app: FastAPI):
     guard.start()
     yield
     stop_event.set()
+    manual.stop()               # sends a disarm frame, then closes the WS server
     engine.join(timeout=2.0)
     guard.join(timeout=1.0)
     link.stop()   # disarm + minimum throttle
@@ -334,6 +418,83 @@ app.add_middleware(
 class CommandItem(BaseModel):
     type: str
     id: Optional[int] = None
+
+
+class ManualToggle(BaseModel):
+    enabled: bool
+
+
+class ReplayRequest(BaseModel):
+    name: str
+
+
+def _err(msg: str, code: int = 409):
+    # {"ok": False, "error": ...} so the UI snippet shows it as-is
+    return JSONResponse({"ok": False, "error": msg}, status_code=code)
+
+
+def _manual_lock_reason() -> str:
+    """Empty string = the switch may be flipped. Otherwise why it is locked."""
+    S = MissionManager
+    with data_lock:
+        idle = (mission.current_state == S.STATE_IDLE
+                and mission.current_command is None
+                and not mission.commands)
+    if not idle:
+        return "Switch is locked: drone must be IDLE."
+    if link.get_telemetry()["armed"]:
+        return "Switch is locked: the flight controller is still armed (press B / disarm)."
+    return ""
+
+
+# plain `def` on purpose: start()/stop() block briefly -> FastAPI runs them in its threadpool
+@app.post("/manual/toggle")
+def manual_toggle(body: ManualToggle):
+    why = _manual_lock_reason()
+    if why:
+        return _err(why)
+    if body.enabled:
+        if link.killed:
+            return _err("Kill switch is active. Reset it first.")
+        if not link.link_alive:
+            return _err("Flight controller link is down.")
+        if not manual.start():
+            return _err("Could not start WebSocket server (see log).", 500)
+    else:
+        manual.stop()
+    return {"ok": True, **manual.snapshot()}
+
+
+@app.get("/manual/status")
+def manual_status(since: int = 0):
+    return manual.snapshot(since=since)
+
+
+# --- REPLAY: fly a recorded CSV track stored on the Pi ---
+@app.get("/manual/tracks")
+def manual_tracks():
+    """CSV files in TRACKS_DIR with their frame count / duration (or why they are unusable)."""
+    return manual.list_tracks()
+
+
+@app.post("/manual/replay")
+def manual_replay(body: ReplayRequest):
+    if link.killed:
+        return _err("Kill switch is active. Reset it first.")
+    if not link.link_alive:
+        return _err("Flight controller link is down.")
+    ok, msg = manual.start_replay(body.name)     # refuses if the server is off, a pad is
+    if not ok:                                   # connected, or a replay is already running
+        return _err(msg)
+    print(f"[API] Replay started: {body.name}")
+    return {"ok": True, "message": msg}
+
+
+@app.post("/manual/replay/stop")
+def manual_replay_stop():
+    stopped = manual.stop_replay("stopped from the UI")
+    print("[API] Replay stop requested" if stopped else "[API] Replay stop: nothing running")
+    return {"ok": True, "stopped": stopped}
 
 
 @app.get("/")
@@ -360,11 +521,17 @@ def _json_safe(v):
 @app.get("/status")
 async def get_status():
     with data_lock:
-        return _json_safe(dict(shared_telemetry))
+        snap = dict(shared_telemetry)
+    snap["killed"] = link.killed       # read live from the link, not from the drone loop
+    return _json_safe(snap)
 
 
 @app.post("/execute")
 async def receive_mission(commands: List[CommandItem]):
+    if link.killed:
+        return JSONResponse(status_code=409, content={"detail": "Kill switch is active. Reset it first."})
+    if manual.running:
+        return JSONResponse(status_code=409, content={"detail": "Manual control is ON."})
     try:
         formatted = []
         for c in commands:
@@ -386,6 +553,8 @@ async def receive_mission(commands: List[CommandItem]):
 @app.post("/abort")
 async def abort_mission():
     """Drop the queued mission and land from wherever the drone is."""
+    if manual.running:
+        return JSONResponse(status_code=409, content={"detail": "Manual control is ON."})
     with data_lock:
         mission.commands.clear()
         mission.current_command = {"type": "land"}
@@ -395,13 +564,35 @@ async def abort_mission():
     return {"status": "landing"}
 
 
+@app.post("/kill")
+def kill_route():
+    """KILL button / Esc. Plain `def` so it runs in the threadpool and never waits on the
+    event loop. Works in every mode: autopilot, manual pad, replay."""
+    kill_all("UI")
+    return {"status": "killed", "killed": link.killed}
+
+
 @app.post("/failsafe/reset")
 async def failsafe_reset():
-    """Clear a latched CUT so the drone can be armed again."""
+    """Clear a latched CUT / KILL so the drone can be armed again."""
     fs.reset()
-    print("[API] Failsafe reset")
-    return {"status": "reset"}
+    link.reset_kill()
+    print("[API] Failsafe + kill reset")
+    return {"status": "reset", "killed": link.killed}
 
+@app.post("/tune/{loop}")
+async def tune(loop: str, kp: Optional[float] = None,
+               ki: Optional[float] = None, kd: Optional[float] = None):
+    pids = {"xy": [mapper.pid_x, mapper.pid_y], "z": [mapper.pid_z]}.get(loop)
+    if pids is None:
+        return JSONResponse(status_code=400, content={"detail": "loop must be xy or z"})
+    with data_lock:
+        for p in pids:
+            if kp is not None: p.kp = kp
+            if ki is not None: p.ki = ki
+            if kd is not None: p.kd = kd
+            p.reset()
+    return {"loop": loop, "kp": pids[0].kp, "ki": pids[0].ki, "kd": pids[0].kd}
 
 @app.get("/video_feed")
 def video_feed():

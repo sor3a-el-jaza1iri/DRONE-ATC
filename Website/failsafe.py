@@ -4,6 +4,7 @@ In the air:    fault -> HOLD (level + hover throttle) -> LAND (blind descent) ->
 On the ground: fault while armed (arming, spool-up, first centimeters of takeoff,
                last centimeters of landing) -> CUT immediately. Holding a "hover"
                throttle on the ground would launch the drone blindly.
+Kill switch:   force_cut() latches CUT from outside (see main.py do_kill()).
 """
 import threading
 import time
@@ -16,11 +17,11 @@ class Failsafe:
     NAMES = ("OK", "HOLD", "LAND", "CUT")
 
     def __init__(self, hover_throttle=1400, min_throttle=1175,
-                 hold_s=2.0,            # time in HOLD before blind landing
-                 recover_s=1.0,         # faults must stay clear this long to resume
-                 drop_us_per_s=20.0,    # blind descent: throttle ramp below hover_est
-                 drop_max_us=60.0,      # TUNE tethered: this sets the sink rate
-                 land_rate=0.30,        # m/s assumed, used only to size the time budget
+                 hold_s=10.0,            # time in HOLD before blind landing
+                 recover_s=0.8,         # faults must stay clear this long to resume
+                 drop_us_per_s=10.0,    # blind descent: throttle ramp below hover_est
+                 drop_max_us=30.0,      # TUNE tethered: this sets the sink rate
+                 land_rate=0.10,        # m/s assumed, used only to size the time budget
                  land_margin_s=3.0):
         self.hover_est = float(hover_throttle)
         self.min_throttle = min_throttle
@@ -44,6 +45,13 @@ class Failsafe:
         """Operator re-arm after a CUT (call from an API endpoint)."""
         with self._lock:
             self._clear()
+            self.reasons = []
+
+    def force_cut(self, reason="KILL"):
+        """Latch CUT from outside (kill switch). drone_loop then clears the mission."""
+        with self._lock:
+            self.stage = self.CUT
+            self.reasons = [reason]
 
     def observe_hover(self, thr):
         """Feed the mapper throttle while hovering stably with the board visible."""
@@ -55,9 +63,9 @@ class Failsafe:
         """Returns an rc dict to override the normal output, or None."""
         now = time.monotonic()
         with self._lock:
-            self.reasons = sorted(faults)
             if self.stage == self.CUT:
-                return self._cut()
+                return self._cut()          # latched; keep the reason set at cut time
+            self.reasons = sorted(faults)
             if not flying:
                 if faults and armed_on_ground:
                     print("[FAILSAFE] fault while armed on the ground -> CUT", self.reasons)

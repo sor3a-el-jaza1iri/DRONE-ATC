@@ -54,18 +54,18 @@ class RCMapper:
         # Flip a sign if the drone moves away from the target instead of toward it.
         self.sign_roll = +1.0
         self.sign_pitch = -1.0
-        self.pid_x = PID(kp=400.0, ki=40.0, kd=60.0, limit=120, i_limit=40)
-        self.pid_y = PID(kp=400.0, ki=40.0, kd=60.0, limit=120, i_limit=40)
+        self.pid_x = PID(kp=120.0, ki=10.0, kd=45.0, limit=120, i_limit=40)
+        self.pid_y = PID(kp=120.0, ki=10.0, kd=45.0, limit=120, i_limit=40)
 
         # --- Altitude (meters -> throttle microseconds) ---
-        self.hover_throttle = 1400      # TUNE: throttle at which the drone just hovers
-        self.min_flight_throttle = 1175 # bench-tested: all motors spin reliably from here up
-        self.max_flight_throttle = 1700
-        self.pid_z = PID(kp=250.0, ki=60.0, kd=120.0, limit=200, i_limit=80)
+        self.hover_throttle = 1680     # TUNE: throttle at which the drone just hovers
+        self.min_flight_throttle = 1075 # bench-tested: all motors spin reliably from here up
+        self.max_flight_throttle = 1800
+        self.pid_z = PID(kp=150.0, ki=60.0, kd=90.0, limit=200, i_limit=80)
 
-        self.takeoff_alt = 1.2          # m, a bit above Z_TAKEOFF_THRESHOLD (1.0)
+        self.takeoff_alt = 1.0        # m, a bit above Z_TAKEOFF_THRESHOLD (1.0)
         self.takeoff_ramp_s = 1.5       # throttle ramps up from min over this time
-        self.land_rate = 0.30           # m/s setpoint descent while LAND/DESCEND
+        self.land_rate = 0.20           # m/s setpoint descent while LAND/DESCEND
         self.descend_rate = 0.15        # m/s once committed (below Z_COMMIT)
 
         # --- Arming sequence (see module docstring) ---
@@ -74,7 +74,7 @@ class RCMapper:
         self.arm_min_s = 0.3            # arm switch must be HIGH at least this long
         self.arm_hold_s = 1.0           # used only when the FC state is not used/available
         self.arm_timeout_s = 3.0        # FC never reported armed -> give up
-        self.spool_s = 0.7              # time at min_flight_throttle before climbing
+        self.spool_s = 0.5              # time at min_flight_throttle before climbing
         self.arm_failed = False         # main.py reads this and aborts the mission
         self._armed_at = None
 

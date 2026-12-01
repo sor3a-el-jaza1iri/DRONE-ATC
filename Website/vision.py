@@ -42,12 +42,12 @@ class DroneVision:
 
     def __init__(self, calib_file="calibration.npz", legacy_error=False,
                  min_corners=6, max_reproj_px=3.0):
-        # 1. Board Configuration
-        # NOTE: a 5x5-square board has (5-1)*(5-1) = 16 interior corners (IDs 0..15).
-        # A 6x6-square board has 25 (IDs 0..24), matching the 5x5 grid in the web UI.
+        # 1. Board Configuration - the printed A3 board, sizes MEASURED with a ruler.
+        # Must be identical to calibrate_c270.py. A 5x5-square board has (5-1)*(5-1) = 16
+        # interior corners (IDs 0..15). A 6x6-square board would have 25 (IDs 0..24).
         self.squares_x, self.squares_y = 5, 5
-        self.square_length = 0.05  # 5cm
-        self.marker_length = 0.03  # 3cm
+        self.square_length = 0.114  # 5.2 cm
+        self.marker_length = 0.083  # 3.8 cm
         self.dictionary = aruco.getPredefinedDictionary(aruco.DICT_4X4_50)
 
         self.legacy_error = legacy_error

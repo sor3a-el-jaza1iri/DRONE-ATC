@@ -37,7 +37,7 @@ from vision import DroneVision
 STATE_NAMES = ["IDLE", "TAKEOFF", "HOVER", "NAVIGATE", "LAND", "DESCEND", "SEARCH"]
 if "FC_PORT" not in os.environ:
     print("⚠️ --- WARNING: FC_PORT not set! Defaulting to COM5. ---")
-FC_PORT = os.getenv("FC_PORT", "COM5")
+FC_PORT = os.getenv("FC_PORT", "")
 FC_BAUD = int(os.getenv("FC_BAUD", "115200"))
 CAM_INDEX = int(os.getenv("CAM_INDEX", "0"))
 CAM_WIDTH = int(os.getenv("CAM_WIDTH", "640"))    # must match calibration.npz

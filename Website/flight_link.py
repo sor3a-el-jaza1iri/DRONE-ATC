@@ -5,11 +5,14 @@ and a Betaflight 4.3.x flight controller over UART.
 The Pi acts as the "receiver": it streams MSP_SET_RAW_RC at a fixed rate and
 polls a little telemetry (status, attitude, battery). A background thread owns
 the serial port so your vision/state loop never blocks on I/O.
+
+KILL SWITCH: kill() latches a hard disarm at this level. Once killed, set_rc()
+is ignored (autopilot AND manual control) and SAFE_RC (ARM switch LOW, throttle
+1000) is streamed until reset_kill() is called by an operator.
 """
 import struct
 import threading
 import time
-
 import serial
 
 # --- MSP command IDs ---
@@ -25,7 +28,8 @@ NUM_CH = 8
 RC_MIN, RC_MID, RC_MAX = 1000, 1500, 2000
 SWITCH_LOW, SWITCH_HIGH = 1000, 2000
 
-# What we send if the Pi's control loop stops calling set_rc() (stale command).
+# What we send if the Pi's control loop stops calling set_rc() (stale command),
+# and what is streamed permanently while the kill switch is latched.
 SAFE_RC = [RC_MID, RC_MID, RC_MIN, RC_MID, SWITCH_LOW, SWITCH_HIGH, SWITCH_LOW, SWITCH_LOW]
 
 
@@ -44,6 +48,8 @@ class MSPLink:
         self._thread = None
         self._run = False
         self._lock = threading.Lock()
+        self._tx_lock = threading.Lock()  # serial writes come from 2 threads (loop + kill)
+        self._killed = False              # latched kill switch
         self._buf = bytearray()
 
         self._rc = list(SAFE_RC)
@@ -123,7 +129,8 @@ class MSPLink:
 
     # --------------------------------------------------------------- public API
     def set_rc(self, roll, pitch, throttle, yaw=RC_MID, arm=False, angle=True):
-        """Values are PWM microseconds (1000-2000). Call this at >= 10 Hz."""
+        """Values are PWM microseconds (1000-2000). Call this at >= 10 Hz.
+        Ignored while the kill switch is latched."""
         rc = list(SAFE_RC)
         rc[CH_ROLL] = int(_clamp(roll, RC_MIN, RC_MAX))
         rc[CH_PITCH] = int(_clamp(pitch, RC_MIN, RC_MAX))
@@ -132,8 +139,37 @@ class MSPLink:
         rc[CH_ARM] = SWITCH_HIGH if arm else SWITCH_LOW
         rc[CH_ANGLE] = SWITCH_HIGH if angle else SWITCH_LOW
         with self._lock:
+            if self._killed:
+                return  # latched kill: nobody can re-arm through set_rc()
             self._rc = rc
             self._rc_stamp = time.monotonic()
+
+    def kill(self, reason="operator"):
+        """HARD KILL: disarm now and stay disarmed until reset_kill()."""
+        with self._lock:
+            first = not self._killed
+            self._killed = True
+            self._rc = list(SAFE_RC)  # arm LOW, throttle 1000
+            self._rc_stamp = time.monotonic()
+        if first:
+            print(f"[MSP] *** KILL ({reason}) - disarm latched ***")
+        # don't wait for the next loop tick: push the disarm frame right now, 3x
+        if self._ser:
+            frame = struct.pack("<%dH" % NUM_CH, *SAFE_RC)
+            for _ in range(3):
+                self._send(MSP_SET_RAW_RC, frame)
+
+    def reset_kill(self):
+        """Operator action: allow commands again (stays disarmed until commanded)."""
+        with self._lock:
+            self._killed = False
+            self._rc = list(SAFE_RC)
+            self._rc_stamp = time.monotonic()
+        print("[MSP] kill reset")
+
+    @property
+    def killed(self):
+        return self._killed
 
     def get_telemetry(self):
         with self._lock:
@@ -147,7 +183,8 @@ class MSPLink:
     # ------------------------------------------------------------- worker thread
     def _send(self, cmd, payload=b""):
         try:
-            self._ser.write(self.build_frame(cmd, payload))
+            with self._tx_lock:
+                self._ser.write(self.build_frame(cmd, payload))
         except serial.SerialException:
             pass  # link_alive will go False; the loop keeps trying
 
@@ -159,7 +196,8 @@ class MSPLink:
             with self._lock:
                 rc = list(self._rc)
                 age = time.monotonic() - self._rc_stamp
-            if age > self.rc_timeout:
+                killed = self._killed
+            if killed or age > self.rc_timeout:
                 rc = list(SAFE_RC)
 
             self._send(MSP_SET_RAW_RC, struct.pack("<%dH" % NUM_CH, *rc))

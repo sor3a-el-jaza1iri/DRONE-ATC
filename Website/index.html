@@ -38,9 +38,48 @@
         button:disabled { background: #94a3b8 !important; cursor: not-allowed; opacity: 0.7; }
         select, input { padding: 8px; border-radius: 6px; border: 1px solid #cbd5e1; background: white; }
         .badge { padding: 2px 6px; border-radius: 4px; font-size: 10px; background: #f1f5f9; border: 1px solid #e2e8f0; font-weight: bold; color: var(--primary); }
+
+        /* Kill switch (always visible, top right) */
+        #kill-btn { position: fixed; top: 15px; right: 15px; z-index: 100; padding: 14px 22px; font-size: 16px; background: var(--danger); color: white; box-shadow: 0 4px 10px rgba(239, 68, 68, 0.4); }
+        #kill-btn.reset { background: var(--warning); box-shadow: 0 4px 10px rgba(245, 158, 11, 0.4); }
+
+        /* Manual control */
+        .manual-head { display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+        .manual-body { display: flex; gap: 20px; align-items: stretch; margin-top: 10px; }
+        .manual-tel { width: 250px; flex: none; margin-top: 0; align-content: start; }
+        .switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; }
+        .switch-row input { display: none; }
+        .slider { width: 42px; height: 22px; background: #94a3b8; border-radius: 22px; position: relative; transition: background 0.2s; flex: none; }
+        .slider::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; background: #fff; border-radius: 50%; transition: transform 0.2s; }
+        .switch-row input:checked + .slider { background: var(--success); }
+        .switch-row input:checked + .slider::after { transform: translateX(20px); }
+        .switch-row input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
+        .switch-row:has(input:disabled) { cursor: not-allowed; }
+        #manual-hint { font-size: 12px; color: #64748b; margin-top: 4px; }
+        #manual-log { flex: 1; min-width: 0; height: 170px; margin: 0; padding: 10px; overflow-y: auto; background: var(--drone-color); color: #a7f3d0; border-radius: 6px; font-family: monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+
+        /* Replay (tracks stored on the Pi) */
+        #replay-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+        #replay-stop { background: var(--danger); color: white; }
+        #replay-progress { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #475569; }
+        #replay-bar { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+        #replay-bar-fill { height: 100%; width: 0; background: var(--success); transition: width 0.3s linear; }
+        #track-list { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 6px; max-height: 220px; overflow-y: auto; font-size: 13px; }
+        .track-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 11px; color: #64748b; }
+        .track-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .track-head button { padding: 4px 8px; font-size: 11px; background: #e2e8f0; color: #334155; flex: none; }
+        .track-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid #f1f5f9; }
+        .track-row:last-child { border-bottom: none; }
+        .track-row.bad { opacity: 0.55; }
+        .track-name { font-family: monospace; font-weight: bold; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .track-meta { color: #64748b; font-size: 12px; text-align: right; }
+        .track-row button { padding: 6px 12px; flex: none; }
+        .track-note { padding: 12px; color: #64748b; }
     </style>
 </head>
 <body>
+
+    <button id="kill-btn" onclick="killOrReset()" title="Esc">⛔ KILL</button>
 
     <h2>Drone ATC Station <span id="conn-status" class="status-dot"></span></h2>
 
@@ -107,12 +146,60 @@
         <button onclick="clearQueue()" style="background:var(--danger); color:white;">Clear</button>
     </div>
 
+    <!-- MANUAL CONTROL (bottom of the page) -->
+    <div class="panel" style="margin-top: 20px; width: 840px;">
+        <div class="manual-head">
+            <strong>🎮 MANUAL CONTROL <span id="manual-dot" class="status-dot"></span></strong>
+            <label class="switch-row">
+                <span>Controller server: <b id="manual-state">OFF</b></span>
+                <input type="checkbox" id="manual-switch" onchange="toggleManual(this)" disabled>
+                <span class="slider"></span>
+            </label>
+        </div>
+        <div id="manual-hint">Locked: drone must be IDLE.</div>
+
+        <div id="replay-row">
+            <button class="btn-add" id="replay-btn" onclick="toggleTrackList()" disabled>▶ REPLAY…</button>
+            <button id="replay-stop" onclick="stopReplay()" style="display: none;">⏹ STOP REPLAY</button>
+            <div id="replay-progress" style="display: none;">
+                <span id="replay-label"></span>
+                <div id="replay-bar"><div id="replay-bar-fill"></div></div>
+            </div>
+        </div>
+        <div id="track-list" style="display: none;"></div>
+
+        <div class="manual-body">
+            <div class="tel-grid manual-tel">
+                <span>LINK:</span> <b id="man-link">—</b>
+                <span>ARMED:</span> <b id="man-armed">—</b>
+                <span>CLIENT:</span> <b id="man-client">—</b>
+                <span>PORT:</span> <b id="man-port">—</b>
+
+                <div class="tel-sep"></div>
+                <span>ROLL:</span> <b id="man-roll">—</b>
+                <span>PITCH:</span> <b id="man-pitch">—</b>
+                <span>THROTTLE:</span> <b id="man-thr">—</b>
+                <span>YAW:</span> <b id="man-yaw">—</b>
+                <span>ANGLE:</span> <b id="man-angle">—</b>
+            </div>
+            <pre id="manual-log">Server is off.</pre>
+        </div>
+    </div>
+
     <script>
         const API_URL = window.location.origin; 
         const COLS = ['A','B','C','D','E'];
         let commandQueue = [];
         let lastKnownId = 0;
         let isMissionActive = false; // Internal flag to prevent double-sends
+
+        // Manual control state
+        let manualOn = false;       // WebSocket server running
+        let manualArmed = false;    // controller has the drone armed
+        let droneIdle = false;      // autopilot state is IDLE
+        let manualLastId = 0;       // last log line id received
+        let manualReplaying = false; // the Pi is flying a recorded track
+        let manualHasPad = false;    // a live controller (pc_sender.py) is connected
 
         const idToCoord = (id) => (Number.isInteger(id) ? `${COLS[id % 5]}${Math.floor(id / 5) + 1}` : "—");
 
@@ -158,7 +245,14 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                if (res.ok) clearQueue();
+                if (res.ok) {
+                    clearQueue();
+                } else {
+                    // e.g. 409 while manual control is ON
+                    const d = await res.json().catch(() => ({}));
+                    alert(d.detail || "Mission rejected.");
+                    isMissionActive = false;
+                }
             } catch (e) { 
                 alert("Sync Failed."); 
                 isMissionActive = false; // Unlock if request totally fails
@@ -171,6 +265,7 @@
             const reasons = Array.isArray(data.fault_reasons) ? data.fault_reasons : [];
             el.innerText = reasons.length ? `${stage} (${reasons.join(", ")})` : stage;
             el.style.color = stage === "OK" ? (reasons.length ? "var(--warning)" : "var(--success)")
+                           : stage === "HOVER" ? "var(--warning)"
                            : stage === "HOLD" ? "var(--warning)"
                            : "var(--danger)";
         }
@@ -182,6 +277,9 @@
                 
                 // 1. Update Telemetry Display
                 lastKnownId = data.current_target_id;
+                droneIdle = data.state_name === "IDLE";
+                killed = !!data.killed;
+                updateKillButton();
                 document.getElementById('tel-state').innerText = data.state_name;
                 document.getElementById('tel-z').innerText = fmt(data.z, 2, " m");
                 document.getElementById('tel-pos').innerText = idToCoord(data.current_target_id);
@@ -195,6 +293,7 @@
                 document.getElementById('tel-yaw').innerText = fmt(data.yaw_deg, 1, "°");
                 renderFailsafe(data);
                 document.getElementById('conn-status').classList.add('online');
+                updateManualSwitch();
 
                 // 2. UI UNLOCK LOGIC (Using the Boolean from Python)
                 // If the backend says is_completed is true OR if the drone is IDLE, we unlock.
@@ -204,7 +303,11 @@
 
                 // 3. Update Send Button State
                 const sendBtn = document.getElementById('send-btn');
-                if (isMissionActive) {
+                if (manualOn) {
+                    sendBtn.disabled = true;
+                    sendBtn.innerText = "🎮 MANUAL CONTROL ON";
+                    sendBtn.style.background = "var(--warning)";
+                } else if (isMissionActive) {
                     sendBtn.disabled = true;
                     sendBtn.innerText = `🛰️ MISSION ACTIVE...`;
                     sendBtn.style.background = "var(--warning)";
@@ -219,6 +322,8 @@
             } catch (e) {
                 document.getElementById('conn-status').classList.remove('online');
                 document.getElementById('tel-state').innerText = "OFFLINE";
+                droneIdle = false;
+                updateManualSwitch();
             }
         }
 
@@ -244,6 +349,229 @@
             }
         }
 
+        // ---------------- KILL SWITCH ----------------
+        let killed = false;
+
+        function updateKillButton() {
+            const b = document.getElementById('kill-btn');
+            b.innerText = killed ? "🔓 RESET KILL" : "⛔ KILL";
+            b.classList.toggle('reset', killed);
+        }
+
+        async function killOrReset() {
+            try {
+                if (killed) {
+                    if (!confirm("Reset the kill switch? Make sure the props are clear and it is safe to re-arm.")) return;
+                    await fetch(`${API_URL}/failsafe/reset`, { method: 'POST' });
+                } else {
+                    // optimistic: show it immediately, the next poll confirms
+                    killed = true; updateKillButton();
+                    await fetch(`${API_URL}/kill`, { method: 'POST' });
+                }
+            } catch (e) {
+                alert("KILL request failed! Use the controller Back button or cut the battery.");
+            }
+            pollStatus();
+        }
+
+        // Esc = instant kill
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !killed) killOrReset(); });
+
+        // ---------------- MANUAL CONTROL ----------------
+        function updateManualSwitch() {
+            const sw = document.getElementById('manual-switch');
+            const hint = document.getElementById('manual-hint');
+            // Locked unless the drone is IDLE; also locked while the pad has it armed.
+            const locked = !droneIdle || (manualOn && manualArmed) || manualReplaying;
+            sw.disabled = locked;
+            hint.innerText =
+                manualReplaying ? "Replaying a track. Stop it before turning the server off." :
+                !droneIdle ? "Locked: drone must be IDLE." :
+                (manualOn && manualArmed) ? "Locked: disarm with B first." :
+                manualOn ? "Server running. Start pc_sender.py on your PC, or use REPLAY to fly a saved track." :
+                "Ready. Flip the switch to start the controller server.";
+            updateReplayControls();
+        }
+
+        // ---------------- REPLAY (tracks stored on the Pi) ----------------
+        function updateReplayControls() {
+            const btn = document.getElementById('replay-btn');
+            let why = "";
+            if (manualReplaying) why = "A replay is running.";
+            else if (!manualOn) why = "Turn the controller server on first.";
+            else if (manualHasPad) why = "A live controller is connected. Close pc_sender.py first.";
+            else if (killed) why = "Kill switch is active. Reset it first.";
+            else if (!droneIdle) why = "Drone must be IDLE.";
+            btn.disabled = !!why;
+            btn.title = why;
+            document.getElementById('replay-stop').style.display = manualReplaying ? "" : "none";
+            document.getElementById('replay-progress').style.display = manualReplaying ? "flex" : "none";
+            if (why) document.getElementById('track-list').style.display = 'none';
+        }
+
+        function renderReplayProgress(r) {
+            if (!r || !r.active) return;
+            const label = document.getElementById('replay-label');
+            const bar = document.getElementById('replay-bar-fill');
+            if (r.phase === "countdown") {
+                label.textContent = `Starting ${r.name} (disarmed pre-roll)...`;
+                bar.style.width = "0%";
+            } else {
+                label.textContent = `Replaying ${r.name}   ${fmt(r.t, 1)} / ${fmt(r.duration, 1, " s")}`;
+                bar.style.width = (r.duration > 0 ? Math.min(100, r.t / r.duration * 100) : 0) + "%";
+            }
+        }
+
+        function trackNote(text) {
+            const n = document.createElement('div');
+            n.className = 'track-note';
+            n.textContent = text;
+            return n;
+        }
+
+        function toggleTrackList() {
+            const box = document.getElementById('track-list');
+            if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+            box.style.display = 'block';
+            loadTracks();
+        }
+
+        async function loadTracks() {
+            const box = document.getElementById('track-list');
+            box.replaceChildren(trackNote("Loading..."));
+            try {
+                const res = await fetch(`${API_URL}/manual/tracks`);
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.detail || d.error || `HTTP ${res.status}`);
+
+                box.replaceChildren();
+                const head = document.createElement('div');
+                head.className = 'track-head';
+                const dir = document.createElement('span');
+                dir.textContent = d.dir ? `Folder on the Pi: ${d.dir}` : "Tracks";
+                const refresh = document.createElement('button');
+                refresh.textContent = "↻ Refresh";
+                refresh.onclick = loadTracks;
+                head.append(dir, refresh);
+                box.appendChild(head);
+
+                if (d.error) { box.appendChild(trackNote(`Cannot read the folder: ${d.error}`)); return; }
+                if (!d.tracks.length) {
+                    box.appendChild(trackNote("No .csv tracks yet. Record with pc_sender.py --record and copy the file into this folder."));
+                    return;
+                }
+                for (const t of d.tracks) {
+                    const row = document.createElement('div');
+                    row.className = 'track-row' + (t.valid ? '' : ' bad');
+                    const name = document.createElement('span');
+                    name.className = 'track-name';
+                    name.textContent = t.name;
+                    const meta = document.createElement('span');
+                    meta.className = 'track-meta';
+                    meta.textContent = t.valid ? `${t.frames} frames · ${fmt(t.duration, 1, " s")}` : `unusable: ${t.error}`;
+                    row.append(name, meta);
+                    if (t.valid) {
+                        const run = document.createElement('button');
+                        run.className = 'btn-add';
+                        run.textContent = "▶ Run";
+                        run.onclick = () => runTrack(t.name, t.duration);
+                        row.appendChild(run);
+                    }
+                    box.appendChild(row);
+                }
+            } catch (e) {
+                box.replaceChildren(trackNote(`Could not load tracks: ${e.message}`));
+            }
+        }
+
+        async function runTrack(name, duration) {
+            if (!confirm(`Replay "${name}" (${fmt(duration, 1, " s")})?\n\n` +
+                         `The drone will ARM by itself and fly the recorded stick inputs. ` +
+                         `Make sure the props are clear and the area is safe.\n\n` +
+                         `To abort: STOP REPLAY, or KILL (Esc).`)) return;
+            try {
+                const res = await fetch(`${API_URL}/manual/replay`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) alert(d.detail || d.error || "Replay request failed.");
+                else document.getElementById('track-list').style.display = 'none';
+            } catch (e) {
+                alert("Replay request failed.");
+            }
+            pollManual();
+        }
+
+        async function stopReplay() {
+            try {
+                await fetch(`${API_URL}/manual/replay/stop`, { method: 'POST' });
+            } catch (e) {
+                alert("Stop request failed! Use KILL.");
+            }
+            pollManual();
+        }
+
+        async function toggleManual(el) {
+            const want = el.checked;
+            try {
+                const res = await fetch(`${API_URL}/manual/toggle`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: want })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    el.checked = !want;
+                    alert(data.error || data.detail || "Manual control request failed.");
+                }
+            } catch (e) {
+                el.checked = !want;
+                alert("Request failed.");
+            }
+            pollManual();
+        }
+
+        async function pollManual() {
+            try {
+                const res = await fetch(`${API_URL}/manual/status?since=${manualLastId}`);
+                const d = await res.json();
+                manualOn = d.running;
+                manualArmed = d.armed;
+                manualReplaying = !!(d.replay && d.replay.active);
+                manualHasPad = !!d.client && !manualReplaying;
+                renderReplayProgress(d.replay);
+
+                document.getElementById('manual-switch').checked = d.running;
+                document.getElementById('manual-state').innerText = d.running ? "ON" : "OFF";
+                document.getElementById('manual-dot').classList.toggle('online', d.running && d.link);
+
+                const on = d.running;
+                const set = (id, v) => document.getElementById(id).innerText = on ? v : "—";
+                set('man-link', d.link ? "ACTIVE" : (d.client ? "STALE" : "NO CLIENT"));
+                set('man-armed', d.armed ? "YES" : "no");
+                set('man-client', d.client || "none");
+                set('man-port', d.port);
+                set('man-roll', d.rc[0]);
+                set('man-pitch', d.rc[1]);
+                set('man-thr', d.rc[2]);
+                set('man-yaw', d.rc[3]);
+                set('man-angle', d.rc[5] > 1700 ? "ON" : "off");
+                document.getElementById('man-armed').style.color = (on && d.armed) ? "var(--danger)" : "";
+
+                if (d.logs.length) {
+                    const box = document.getElementById('manual-log');
+                    if (manualLastId === 0) box.textContent = "";
+                    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+                    box.textContent += d.logs.map(l => `[${l.t}] ${l.msg}`).join("\n") + "\n";
+                    if (atBottom) box.scrollTop = box.scrollHeight;
+                    manualLastId = d.last_id;
+                }
+                updateManualSwitch();
+            } catch (e) { /* backend offline: pollStatus already shows it */ }
+        }
+
         // Generate Grid
         const grid = document.getElementById('grid-container');
         for(let r=5; r>=1; r--) {
@@ -253,7 +581,9 @@
         grid.innerHTML += '<div></div>' + COLS.map(c => `<div class="label">${c}</div>`).join('');
 
         setInterval(pollStatus, 500);
+        setInterval(pollManual, 500);
         toggleCoordInputs();
+        updateManualSwitch();
     </script>
 </body>
 </html>

@@ -18,14 +18,16 @@ class MissionManager:
         self.mission_finished = True
 
         # Thresholds
-        self.Z_TAKEOFF_THRESHOLD = 0.8
+        self.Z_TAKEOFF_THRESHOLD = 0.9
         self.Z_COMMIT_THRESHOLD = 0.40
-        self.Z_TOUCHDOWN_THRESHOLD = 0.04 
-        self.XY_ERROR_THRESHOLD = 0.02
+        self.Z_TOUCHDOWN_THRESHOLD = 0.06
+        self.TOUCHDOWN_HOLD_S = 1.0 
+        self.XY_ERROR_THRESHOLD = 0.06
         self.SETTLE_DURATION = 1.0  
         self.settle_start_time = None
         self.search_start_time = None
-
+        self.touchdown_start_time = None
+        
     def add_commands(self, new_commands):
         self.mission_finished = False
         self.commands.extend(new_commands)
@@ -40,6 +42,7 @@ class MissionManager:
         if self.current_command is None:
             if self.commands:
                 self.current_command = self.commands.pop(0)
+                self.touchdown_start_time = None   # a new command never inherits an old timer
                 # Update target_id so Vision Class knows what to track
                 if 'id' in self.current_command:
                     self.target_id = self.current_command['id']
@@ -65,7 +68,7 @@ class MissionManager:
                 print("LOST VISION: Starting timeout clock...")
             
             # If we've been blind for too long, FORCE LAND
-            elif (time.time() - self.search_start_time) > 60.0: # 3 seconds
+            elif (time.time() - self.search_start_time) > 30.0: # 30 seconds
                 print("CRITICAL: Vision lost for too long. Forcing Auto-Land!")
                 self.current_command = {'type': 'land'}
                 self.commands = [] # Clear the queue
@@ -119,11 +122,18 @@ class MissionManager:
                 self.current_state = self.STATE_DESCEND
                 x, y = 0, 0 # Commit: stop moving sideways
 
-            # PHASE 3: Touchdown
+            # PHASE 3: Touchdown - the height must stay under the threshold for
+            # TOUCHDOWN_HOLD_S in a row. Any reading above it restarts the clock.
             if actual_z <= self.Z_TOUCHDOWN_THRESHOLD:
-                print("Touchdown! Motors Disarming.")
-                self.current_command = None
-                self.current_state = self.STATE_IDLE
+                if self.touchdown_start_time is None:
+                    self.touchdown_start_time = time.time()
+                elif (time.time() - self.touchdown_start_time) >= self.TOUCHDOWN_HOLD_S:
+                    print("Touchdown! Motors Disarming.")
+                    self.current_command = None
+                    self.current_state = self.STATE_IDLE
+                    self.touchdown_start_time = None
+            else:
+                self.touchdown_start_time = None
         
         elif cmd_type == "completed":
             print("--- MISSION COMPLETE: UNLOCKING UI ---")
